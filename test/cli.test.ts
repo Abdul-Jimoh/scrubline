@@ -101,6 +101,18 @@ describe('scrubline (issue #4)', () => {
       expect(cli([], b()).raw.length).toBe(0);
     });
 
+    it('across the decoder\'s pieces and runs: long and short valid runs, and pairs on every boundary', () => {
+      // Valid runs just under and at the length decoded directly, then 4-byte characters and 2-byte ones well past one
+      // piece of 65,536 code units, each after a byte that is not UTF-8.
+      const input = Buffer.concat([
+        b(0xff), u('a'.repeat(1023)), b(0xfe), u('b'.repeat(1024)), b(0x80), u('\u{1F600}'.repeat(40_000)),
+        b(0xc0), u('\u00E9'.repeat(70_000)), b(0xf5), u('\u{1F600}x'.repeat(30_000)), b(0xff),
+      ]);
+      const r = cli([], input);
+      expect(r.code).toBe(0);
+      expect(r.raw.equals(input)).toBe(true);
+    });
+
     it('a large binary file, through scrub and restore, back to the same bytes', () => {
       // 8 MB of bytes from a fixed seed, mostly not UTF-8.
       const bin = Buffer.alloc(8 * 1024 * 1024);
