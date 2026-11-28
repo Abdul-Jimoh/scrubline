@@ -17,6 +17,7 @@ mkdir -p "$BIN"
 cat >"$BIN/gh" <<'EOF'
 #!/bin/bash
 echo "gh $*" >>"$T_LOG"
+[ "${T_FAIL_EDIT:-}" = 1 ] && [[ "$*" == *"add-label ready-for-agent"* ]] && exit 1
 case "$*" in
   *"--label agent-working"*) echo 0 ;;
   *"--label ready-for-agent"*) echo 7 ;;
@@ -74,10 +75,34 @@ echo $(($(date +%s) - 1)) >"$PAUSE"
 run '{"type":"result","is_error":true,"api_error_status":429,"result":"API Error: 429"}' ''
 check "runs again once the pause is over, and requeues" '[ "$RC" = 0 ] && grep -q "add-label ready-for-agent" "$T_LOG"'
 
-echo "# a limit reported only on stderr"
+echo "# a limit reported only on stderr, with no result JSON"
 rm -f "$PAUSE"
 run '' "You've hit your limit · resets 5pm"
 check "requeues" '[ "$RC" = 0 ] && grep -q "add-label ready-for-agent" "$T_LOG"'
+
+echo "# a fourth limit in a row on the same ticket"
+rm -f "$PAUSE"
+run '{"type":"result","is_error":true,"result":"Claude AI usage limit reached"}' ''
+check "stops for help instead of requeueing again" '[ "$RC" = 1 ] && grep -q "add-label agent-needs-help" "$T_LOG" && ! grep -q "add-label ready-for-agent" "$T_LOG"'
+check "leaves no pause, and starts the count over" '[ ! -e "$PAUSE" ] && [ ! -e "$T/work/usage-requeues-7" ]'
+
+echo "# a reported error, with a rate limit mentioned only on stderr"
+run '{"type":"result","is_error":true,"result":"Tool failed"}' 'retrying after rate limit'
+check "stops for help: the result JSON decides" '[ "$RC" = 1 ] && grep -q "add-label agent-needs-help" "$T_LOG"'
+
+echo "# the pause cannot be written"
+rm -f "$PAUSE" && mkdir "$PAUSE"
+run '{"type":"result","is_error":true,"result":"usage limit"}' ''
+check "stops for help and does not requeue" '[ "$RC" = 1 ] && grep -q "add-label agent-needs-help" "$T_LOG" && ! grep -q "add-label ready-for-agent" "$T_LOG"'
+rmdir "$PAUSE"
+
+echo "# the ticket cannot be put back in the queue"
+T_FAIL_EDIT=1 run '{"type":"result","is_error":true,"result":"usage limit"}' ''
+check "stops for help and leaves no pause behind" '[ "$RC" = 1 ] && grep -q "add-label agent-needs-help" "$T_LOG" && [ ! -e "$PAUSE" ]'
+
+echo "# a pause setting that is not a number of seconds"
+USAGE_LIMIT_PAUSE=3600s run '{"type":"result","is_error":true,"result":"usage limit"}' ''
+check "exits before claiming anything" '[ "$RC" = 2 ] && [ ! -s "$T_LOG" ]'
 
 echo "# any other failure"
 rm -f "$PAUSE"
