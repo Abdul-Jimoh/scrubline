@@ -18,6 +18,7 @@ cat >"$BIN/gh" <<'EOF'
 #!/bin/bash
 echo "gh $*" >>"$T_LOG"
 [ "${T_FAIL_EDIT:-}" = 1 ] && [[ "$*" == *"add-label ready-for-agent"* ]] && exit 1
+[ "${T_FAIL_COMMENT:-}" = 1 ] && [[ "$*" == "issue comment"*"usage limit"* ]] && exit 1
 case "$*" in
   *"--label agent-working"*) echo 0 ;;
   *"--label ready-for-agent"*) echo 7 ;;
@@ -29,7 +30,7 @@ cat >"$BIN/claude" <<'EOF'
 #!/bin/bash
 cat "$T_RESULT"
 echo "$T_STDERR" >&2
-exit 1
+exit "${T_RC:-1}"
 EOF
 cat >"$BIN/npm" <<'EOF'
 #!/bin/bash
@@ -99,6 +100,21 @@ rmdir "$PAUSE"
 echo "# the ticket cannot be put back in the queue"
 T_FAIL_EDIT=1 run '{"type":"result","is_error":true,"result":"usage limit"}' ''
 check "stops for help and leaves no pause behind" '[ "$RC" = 1 ] && grep -q "add-label agent-needs-help" "$T_LOG" && [ ! -e "$PAUSE" ]'
+
+echo "# a rate limit reported with exit 0"
+rm -f "$PAUSE"
+T_RC=0 run '{"type":"result","is_error":true,"result":"API Error: Rate limit reached"}' ''
+check "requeues, and does not go on to the checks" '[ "$RC" = 0 ] && grep -q "add-label ready-for-agent" "$T_LOG" && [ ! -e "$T/work/runs/"*/check-1.log ]'
+
+echo "# another error reported with exit 0"
+rm -f "$PAUSE"
+T_RC=0 run '{"type":"result","is_error":true,"result":"Tool failed"}' ''
+check "stops for help instead of going on to the checks" '[ "$RC" = 1 ] && grep -q "issue comment 7 .*reported an error" "$T_LOG"'
+
+echo "# the explanation cannot be posted"
+rm -f "$PAUSE"
+T_FAIL_COMMENT=1 run '{"type":"result","is_error":true,"result":"usage limit"}' ''
+check "stops for help, does not requeue, and leaves no pause" '[ "$RC" = 1 ] && grep -q "add-label agent-needs-help" "$T_LOG" && ! grep -q "add-label ready-for-agent" "$T_LOG" && [ ! -e "$PAUSE" ]'
 
 echo "# a pause setting that is not a number of seconds"
 USAGE_LIMIT_PAUSE=3600s run '{"type":"result","is_error":true,"result":"usage limit"}' ''

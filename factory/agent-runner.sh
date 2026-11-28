@@ -136,14 +136,16 @@ requeue() {
     needs_help "the agent hit a Claude usage limit on $MAX_USAGE_REQUEUES runs in a row; check that it is a limit"
   echo "$n" >"$REQUEUES" || needs_help "the agent hit a Claude usage limit, and the retry count could not be written"
   echo "$until_s" >"$PAUSE" || needs_help "the agent hit a Claude usage limit, and the pause could not be written"
-  if ! gh issue edit "$ISSUE" -R "$REPO" --remove-label agent-working --add-label ready-for-agent >/dev/null; then
+  if [ "$PUSHED" = yes ]; then where=" The branch and PR stay as they are until the retry replaces them${PR_URL:+ ($PR_URL)}."
+  else where=" Nothing was pushed."; fi
+  # The explanation is posted, and checked, before the ticket goes back in the queue, so a requeued ticket always says
+  # why (found by Qodo in the review of PR #34).
+  if ! gh issue comment "$ISSUE" -R "$REPO" --body "The scheduled agent hit a Claude usage limit (run \`$RUN_ID\`) and is putting this ticket back in the queue. It starts over in about $((USAGE_LIMIT_PAUSE / 60)) minutes.$where" >/dev/null ||
+    ! gh issue edit "$ISSUE" -R "$REPO" --remove-label agent-working --add-label ready-for-agent >/dev/null; then
     rm -f "$PAUSE"
     needs_help "the agent hit a Claude usage limit, and the ticket could not be put back in the queue"
   fi
   log "PAUSE: Claude usage limit ($n of $MAX_USAGE_REQUEUES); back in the queue, next run after $(date -u -r "$until_s" +%FT%TZ 2>/dev/null || echo "$USAGE_LIMIT_PAUSE s")"
-  if [ "$PUSHED" = yes ]; then where=" The branch and PR stay as they are until the retry replaces them${PR_URL:+ ($PR_URL)}."
-  else where=" Nothing was pushed."; fi
-  comment "The scheduled agent hit a Claude usage limit (run \`$RUN_ID\`) and put this ticket back in the queue. It starts over in about $((USAGE_LIMIT_PAUSE / 60)) minutes.$where"
   exit 0
 }
 
@@ -199,8 +201,11 @@ agent() {
   # 142 is SIGALRM: the session ran past AGENT_TIMEOUT.
   log "agent exit $rc (${summary:-no result}$([ "$rc" = 142 ] && echo ", timed out after $AGENT_TIMEOUT s"))"
   # A usage limit is waited out; any other failure may have left half-done work that still passes the checks: stop.
-  [ "$rc" != 0 ] && [ "$rc" != 142 ] && usage_limited "$out" && requeue
+  # Claude Code can report an error, a rate limit included, with exit 0, so the result is read whatever the exit code
+  # (found by Qodo in the review of PR #34).
+  [ "$rc" != 142 ] && usage_limited "$out" && requeue
   [ "$rc" = 0 ] || needs_help "the agent session ended with exit $rc$([ "$rc" = 142 ] && echo " (timed out)")"
+  if jq -e '.is_error == true' "$out" >/dev/null 2>&1; then needs_help "the agent session reported an error"; fi
 }
 
 # Commits what the agent staged, and only that, through the repository's commit hooks, with the agent's
