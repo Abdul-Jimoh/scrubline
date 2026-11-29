@@ -18,6 +18,8 @@ cat >"$BIN/gh" <<'EOF'
 #!/bin/bash
 echo "gh $*" >>"$T_LOG"
 [ "${T_FAIL_EDIT:-}" = 1 ] && [[ "$*" == *"add-label ready-for-agent"* ]] && exit 1
+# T_KILL_EDIT: the runner is stopped (SIGTERM) while it puts the ticket back in the queue, and the edit does not happen.
+[ "${T_KILL_EDIT:-}" = 1 ] && [[ "$*" == *"add-label ready-for-agent"* ]] && { kill -TERM "$PPID"; exit 1; }
 [ "${T_FAIL_COMMENT:-}" = 1 ] && [[ "$*" == "issue comment"*"usage limit"* ]] && exit 1
 case "$*" in
   *"--label agent-working"*) echo 0 ;;
@@ -100,6 +102,10 @@ rmdir "$PAUSE"
 echo "# the ticket cannot be put back in the queue"
 T_FAIL_EDIT=1 run '{"type":"result","is_error":true,"result":"usage limit"}' ''
 check "stops for help and leaves no pause behind" '[ "$RC" = 1 ] && grep -q "add-label agent-needs-help" "$T_LOG" && [ ! -e "$PAUSE" ]'
+
+echo "# the runner is stopped while it puts the ticket back in the queue"
+T_KILL_EDIT=1 run '{"type":"result","is_error":true,"result":"usage limit"}' ''
+check "stops for help, says it was interrupted, and leaves no pause behind" '[ "$RC" = 1 ] && grep -q "issue comment 7 .*interrupted" "$T_LOG" && grep -q "add-label agent-needs-help" "$T_LOG" && [ ! -e "$PAUSE" ]'
 
 echo "# a rate limit reported with exit 0"
 rm -f "$PAUSE"

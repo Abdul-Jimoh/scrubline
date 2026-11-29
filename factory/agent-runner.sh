@@ -127,9 +127,10 @@ usage_limited() {
 # starts from main (see `push`), so the work of this run is redone, not continued.
 # After MAX_USAGE_REQUEUES in a row it stops for help instead, so a failure mistaken for a limit is not retried forever.
 # Each step that could fail is checked, and a failure stops for help with no pause left behind (found by Qodo in the
-# review of PR #34).
+# review of PR #34). An interruption before the ticket is back in the queue also stops for help, with no pause left
+# behind, so the ticket is never left holding `agent-working` with no word (found by Qodo in the re-review of PR #34).
 requeue() {
-  trap - INT TERM
+  trap 'rm -f "$PAUSE"; needs_help "the run was interrupted while putting the ticket back in the queue"' INT TERM
   local until_s=$(($(date +%s) + USAGE_LIMIT_PAUSE)) where n
   n=$(($(cat "$REQUEUES" 2>/dev/null || echo 0) + 1))
   [ "$n" -gt "$MAX_USAGE_REQUEUES" ] &&
@@ -145,6 +146,7 @@ requeue() {
     rm -f "$PAUSE"
     needs_help "the agent hit a Claude usage limit, and the ticket could not be put back in the queue"
   fi
+  trap - INT TERM
   log "PAUSE: Claude usage limit ($n of $MAX_USAGE_REQUEUES); back in the queue, next run after $(date -u -r "$until_s" +%FT%TZ 2>/dev/null || echo "$USAGE_LIMIT_PAUSE s")"
   exit 0
 }
