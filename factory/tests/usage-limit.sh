@@ -20,6 +20,8 @@ echo "gh $*" >>"$T_LOG"
 [ "${T_FAIL_EDIT:-}" = 1 ] && [[ "$*" == *"add-label ready-for-agent"* ]] && exit 1
 # T_KILL_EDIT: the runner is stopped (SIGTERM) while it puts the ticket back in the queue, and the edit does not happen.
 [ "${T_KILL_EDIT:-}" = 1 ] && [[ "$*" == *"add-label ready-for-agent"* ]] && { kill -TERM "$PPID"; exit 1; }
+# T_KILL_AFTER_EDIT: the same, but the edit has already gone through when the signal arrives.
+[ "${T_KILL_AFTER_EDIT:-}" = 1 ] && [[ "$*" == *"add-label ready-for-agent"* ]] && { kill -TERM "$PPID"; exit 0; }
 [ "${T_FAIL_COMMENT:-}" = 1 ] && [[ "$*" == "issue comment"*"usage limit"* ]] && exit 1
 case "$*" in
   *"--label agent-working"*) echo 0 ;;
@@ -106,6 +108,10 @@ check "stops for help and leaves no pause behind" '[ "$RC" = 1 ] && grep -q "add
 echo "# the runner is stopped while it puts the ticket back in the queue"
 T_KILL_EDIT=1 run '{"type":"result","is_error":true,"result":"usage limit"}' ''
 check "stops for help, says it was interrupted, and leaves no pause behind" '[ "$RC" = 1 ] && grep -q "issue comment 7 .*interrupted" "$T_LOG" && grep -q "add-label agent-needs-help" "$T_LOG" && [ ! -e "$PAUSE" ]'
+
+echo "# the runner is stopped just after the ticket is back in the queue"
+T_KILL_AFTER_EDIT=1 run '{"type":"result","is_error":true,"result":"usage limit"}' ''
+check "stops for help and takes the ticket out of the queue again" '[ "$RC" = 1 ] && grep -q "add-label agent-needs-help" "$T_LOG" && sed -n "/add-label ready-for-agent/,\$p" "$T_LOG" | grep -q "remove-label ready-for-agent"'
 
 echo "# a rate limit reported with exit 0"
 rm -f "$PAUSE"

@@ -105,6 +105,10 @@ needs_help() {
 
 Run \`$RUN_ID\`. $where Remove \`agent-needs-help\` and \`agent-working\` to release the queue; add \`ready-for-agent\` again to retry from scratch."
   gh issue edit "$ISSUE" -R "$REPO" --add-label agent-needs-help >/dev/null || log "could not label #$ISSUE"
+  # The claim already removed `ready-for-agent`, but an interruption just after `requeue` put it back cannot be told
+  # apart from one just before, so it is removed again: a ticket waiting for help is never taken by the next run
+  # (found by Qodo in the review of PR #34).
+  gh issue edit "$ISSUE" -R "$REPO" --remove-label ready-for-agent >/dev/null 2>&1 || true
   exit 1
 }
 trap 'needs_help "the run was interrupted"' INT TERM
