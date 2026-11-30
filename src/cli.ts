@@ -71,9 +71,143 @@ function parseArgs(argv: readonly string[]): Args {
   return args;
 }
 
+/**
+ * Bytes that are not valid UTF-8 are kept, not replaced by U+FFFD (issue #16). Each such byte `b` is read as the lone
+ * surrogate U+DC00 + `b`, which no valid UTF-8 decodes to, and written back as `b`. Detectors see it as a character
+ * that is in no value (like U+FFFD before), and a value that holds one (a private key block a byte was corrupted in)
+ * keeps it in the map, where JSON writes it as the ASCII escape `\udcXX`, so the map stays UTF-8 JSON.
+ */
+const ESCAPE_BASE = 0xdc00;
+const strict = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true });
+
+/** The length of the valid UTF-8 sequence at `i` (Unicode Table 3-7), or 0 if the byte there does not start one. */
+function sequenceLength(buf: Buffer, i: number): number {
+  const b = buf[i]!;
+  if (b < 0x80) return 1;
+  const cont = (k: number, lo = 0x80, hi = 0xbf) => i + k < buf.length && buf[i + k]! >= lo && buf[i + k]! <= hi;
+  if (b >= 0xc2 && b <= 0xdf) return cont(1) ? 2 : 0;
+  if (b >= 0xe0 && b <= 0xef) {
+    // E0 needs A0-BF next (no overlong forms); ED needs 80-9F (no surrogates).
+    const ok = b === 0xe0 ? cont(1, 0xa0) : b === 0xed ? cont(1, 0x80, 0x9f) : cont(1);
+    return ok && cont(2) ? 3 : 0;
+  }
+  if (b >= 0xf0 && b <= 0xf4) {
+    // F0 needs 90-BF next (no overlong forms); F4 needs 80-8F (nothing past U+10FFFF).
+    const ok = b === 0xf0 ? cont(1, 0x90) : b === 0xf4 ? cont(1, 0x80, 0x8f) : cont(1);
+    return ok && cont(2) && cont(3) ? 4 : 0;
+  }
+  return 0;
+}
+
+/** How many UTF-16 code units `decode` and `encode` handle per piece, so neither holds a second copy of the input. */
+const PIECE = 1 << 16;
+
+/** A valid run at least this long is decoded by Node directly; shorter runs go through the unit buffer. */
+const LONG_RUN = 1024;
+
+/**
+ * `buf` as text, each byte that is not part of a valid UTF-8 sequence read as U+DC00 + the byte. Long valid runs are
+ * decoded as they are; short runs and escaped bytes are written to a buffer of `PIECE` units, so neither a binary
+ * file (one string per byte ran out of memory) nor a large text with one such byte (one buffer twice the input's
+ * size, found by Qodo in the review of PR #33) holds much more than main does.
+ */
+function decode(buf: Buffer): string {
+  try {
+    return strict.decode(buf);
+  } catch {
+    // Not valid UTF-8 somewhere: decode each sequence and escape each other byte.
+  }
+  const pieces: string[] = [];
+  // Room for one more character (two units) past a full piece.
+  const units = Buffer.allocUnsafe(PIECE * 2 + 4);
+  let k = 0;
+  const flush = () => {
+    if (k) pieces.push(units.toString('utf16le', 0, k));
+    k = 0;
+  };
+  const unit = (u: number) => {
+    k = units.writeUInt16LE(u, k);
+    if (k >= PIECE * 2) flush();
+  };
+  /** Writes the valid sequences in `buf[from, to)` as units. */
+  const units16 = (from: number, to: number) => {
+    for (let i = from; i < to; ) {
+      const n = sequenceLength(buf, i);
+      const b = buf[i]!;
+      const c = (j: number) => buf[i + j]! & 0x3f;
+      if (n === 1) unit(b);
+      else if (n === 2) unit(((b & 0x1f) << 6) | c(1));
+      else if (n === 3) unit(((b & 0x0f) << 12) | (c(1) << 6) | c(2));
+      else {
+        const cp = (((b & 0x07) << 18) | (c(1) << 12) | (c(2) << 6) | c(3)) - 0x10000;
+        unit(0xd800 + (cp >> 10));
+        unit(0xdc00 + (cp & 0x3ff));
+      }
+      i += n;
+    }
+  };
+  const run = (from: number, to: number) => {
+    if (to - from < LONG_RUN) return units16(from, to);
+    flush();
+    pieces.push(buf.toString('utf8', from, to));
+  };
+  let from = 0;
+  for (let i = 0; i < buf.length; ) {
+    const n = sequenceLength(buf, i);
+    if (n) {
+      i += n;
+      continue;
+    }
+    run(from, i);
+    unit(ESCAPE_BASE + buf[i]!);
+    from = ++i;
+  }
+  run(from, buf.length);
+  flush();
+  return pieces.join('');
+}
+
+/** A lone U+DC80 to U+DCFF: a byte `decode` escaped. Part of a surrogate pair, the same code unit is valid text. */
+const ESCAPED = /(?<![\uD800-\uDBFF])[\uDC80-\uDCFF]/;
+
+/**
+ * `text` as UTF-8 in pieces, with each byte `decode` escaped written back as that byte. Text with no such byte is
+ * one piece, as before.
+ */
+function* encode(text: string): Generator<Buffer> {
+  if (!ESCAPED.test(text)) {
+    yield Buffer.from(text, 'utf8');
+    return;
+  }
+  for (let start = 0; start < text.length; ) {
+    // A piece never ends between the two halves of a surrogate pair.
+    let end = Math.min(start + PIECE, text.length);
+    const last = text.charCodeAt(end - 1);
+    if (end < text.length && last >= 0xd800 && last <= 0xdbff) end++;
+    const out = Buffer.allocUnsafe((end - start) * 3);
+    let k = 0;
+    for (let i = start; i < end; i++) {
+      const u = text.charCodeAt(i);
+      const next = i + 1 < end ? text.charCodeAt(i + 1) : 0;
+      if (u >= 0xd800 && u <= 0xdbff && next >= 0xdc00 && next <= 0xdfff) {
+        // A surrogate pair: one character outside the Basic Multilingual Plane, four bytes.
+        k += out.write(text.slice(i, i + 2), k, 'utf8');
+        i++;
+      } else if (u >= 0xdc80 && u <= 0xdcff) out[k++] = u - ESCAPE_BASE;
+      else if (u < 0x80) out[k++] = u;
+      // Any other code unit, a lone surrogate included (written as U+FFFD, as `Buffer.from` would).
+      else k += out.write(text[i]!, k, 'utf8');
+    }
+    yield out.subarray(0, k);
+    start = end;
+  }
+}
+
 function readInput(file: string | undefined): string {
   try {
-    return readFileSync(file ?? 0, 'utf8');
+    // Decoding is inside the `try`, as `readFileSync(…, 'utf8')` was: an input too large for one string is a read
+    // error, not an unexpected one (found by Qodo in the review of PR #33).
+    return decode(readFileSync(file ?? 0));
   } catch {
     throw new UsageError(file === undefined ? 'cannot read stdin' : 'cannot read the input file');
   }
@@ -297,7 +431,10 @@ function writeMap(target: string, map: ScrubMap): void {
   }
 }
 
-/** Writes to stdout. A reader that closes early (`| head`) is not an error; anything else exits 2. */
+/**
+ * Writes to stdout, with each byte the input held that is not valid UTF-8 put back. A reader that closes early
+ * (`| head`) is not an error; anything else exits 2.
+ */
 function output(text: string): void {
   process.stdout.on('error', (e: NodeJS.ErrnoException) => {
     if (e.code !== 'EPIPE') {
@@ -305,7 +442,7 @@ function output(text: string): void {
       process.exitCode = 2;
     }
   });
-  process.stdout.write(text);
+  for (const piece of encode(text)) process.stdout.write(piece);
 }
 
 function run(argv: readonly string[]): void {
