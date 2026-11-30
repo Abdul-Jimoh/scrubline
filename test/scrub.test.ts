@@ -63,6 +63,14 @@ describe('token boundaries', () => {
     expect(scrub(`bot ${token} end`).text).toBe('bot [TELEGRAM_BOT_TOKEN_1] end');
   });
 
+  it('masks a SendGrid key whose secret half starts with sk- (found by the property test in CI on PR #29)', () => {
+    // Node 22 job of run 45789626989, seed -1443805421: the OpenAI-style match took `sk-…` and left `SG.<id>.` visible.
+    for (const prefix of ['s' + 'k-', 's' + 'k-proj-', 's' + 'k-ant-']) {
+      const key = j('SG.', 'A'.repeat(22), '.', prefix, 'A'.repeat(43 - prefix.length));
+      expect(scrub(`key ${key} end`).text).toBe('key [SENDGRID_KEY_1] end');
+    }
+  });
+
   it('masks fixed-length keys followed by an underscore or a hyphen (found by the test generator after the JWT fix)', () => {
     expect(scrub(`${FAKE.GOOGLE_API_KEY}_prod`).text).toBe('[GOOGLE_API_KEY_1]_prod');
     expect(scrub(`${FAKE.TELEGRAM_BOT_TOKEN}-bot`).text).toBe('[TELEGRAM_BOT_TOKEN_1]-bot');
