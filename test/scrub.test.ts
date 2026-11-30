@@ -646,10 +646,10 @@ describe('a drive letter in a file:// URL (issue #30)', () => {
 });
 
 describe('known limit: keys joined by a character of their own alphabet', () => {
-  it('a key that may hold _ runs on through it into the next key, leaving that key\'s tail visible (found by the test generator)', () => {
-    const sendgrid = FAKE.SENDGRID_KEY;
-    // `_SG` joins the Anthropic key; `.<id>.<secret>` stays visible.
-    expect(scrub(`${FAKE.ANTHROPIC_KEY}_${sendgrid}`).text).toBe(`[ANTHROPIC_KEY_1]${sendgrid.slice(2)}`);
+  it('a SendGrid key after such a key is masked whole: it is matched first (was a known limit; fixed with the sk- case, PR #35)', () => {
+    // Before, `_SG` joined the Anthropic key and `.<id>.<secret>` stayed visible. The `_` is still inside the first mask.
+    expect(scrub(`${FAKE.ANTHROPIC_KEY}_${FAKE.SENDGRID_KEY}`).text).toBe('[ANTHROPIC_KEY_1][SENDGRID_KEY_1]');
+    expect(scrub(`${FAKE.JWT}_${FAKE.SENDGRID_KEY}`).text).toBe('[JWT_1][SENDGRID_KEY_1]');
   });
 
   it('a Telegram token after such a key is masked whole: it is matched first (found by the verifier, fixed after)', () => {
@@ -664,10 +664,6 @@ describe('known limit: keys joined by a character of their own alphabet', () => 
     expect(scrub(j('xox', 'b-1234-s', 'k-', 'A'.repeat(20))).text).toBe(j('xox', 'b-1234-[OPENAI_KEY_1]'));
     // Long enough for its own format, the start is masked too.
     expect(scrub(j('xox', 'b-123456789-s', 'k-', 'A'.repeat(20))).text).toBe('[SLACK_TOKEN_1][OPENAI_KEY_1]');
-  });
-
-  it('a JWT runs on the same way into a SendGrid key', () => {
-    expect(scrub(`${FAKE.JWT}_${FAKE.SENDGRID_KEY}`).text).toBe(`[JWT_1]${FAKE.SENDGRID_KEY.slice(2)}`);
   });
 });
 

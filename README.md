@@ -183,8 +183,8 @@ not stream yet: it reads its whole input.
   (`url='postgres://…@db',email='jane@example.com'`), is masked with the password, host included; an address glued on
   that way loses its name into the mask and its domain stays visible.
 - A key whose own characters include `_` or `-` (JWT, Anthropic, OpenAI, GitHub fine-grained, GitLab, Slack, SendGrid)
-  runs on through a `_` or `-` into whatever follows. When that is a SendGrid key (`sk-ant-…_SG.….…`), the part from
-  its first `.` on stays visible. (A Telegram token after such a key is masked whole: it is matched first.)
+  runs on through a `_` or `-` into whatever follows. A SendGrid key or a Telegram token after such a key is masked
+  whole: both are matched first.
 - A key whose body holds another format's prefix after a `-` (`xoxb-…-sk-…`) is split between the two kinds. When
   the part before is too short for its own format, it stays visible: at most the prefix and 9 characters
   (`xoxb-1234-`); the rest is masked.
