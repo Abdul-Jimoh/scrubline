@@ -701,7 +701,10 @@ export const DETECTORS: readonly Detector[] = [
   // Before JWT and the `sk-` formats for the same reason: a SendGrid key's secret half can start with `sk-`, which an
   // OpenAI-style match took, leaving `SG.<id>.` visible (found by the property test in CI on PR #29). Its `SG.` and
   // two dot-separated parts make it the more specific format.
-  token('SENDGRID_KEY', `SG\\.[${B64URL}]{16,}\\.[${B64URL}]{16,}`, ALNUM, B64URL),
+  // Exactly `SG.` + 22 + `.` + 43, its published length: with no open-ended run, the secret half stops where the key
+  // does and cannot swallow a JWT or key glued on by `_` or `-` (found by Qodo in the review of PR #35). No end guard:
+  // a letter right after the key leaves that letter visible rather than the whole key.
+  regexDetector('SENDGRID_KEY', new RegExp(`${start(ALNUM)}SG\\.[${B64URL}]{22}\\.[${B64URL}]{43}`, 'g')),
   { kind: 'JWT', find: findJwts },
   token('ANTHROPIC_KEY', `sk-ant-[${B64URL}]{16,}`, ALNUM, B64URL),
   token('OPENAI_KEY', `sk-(?:proj-|svcacct-|admin-)?[${B64URL}]{20,}`, ALNUM, B64URL),

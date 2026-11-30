@@ -652,6 +652,14 @@ describe('known limit: keys joined by a character of their own alphabet', () => 
     expect(scrub(`${FAKE.JWT}_${FAKE.SENDGRID_KEY}`).text).toBe('[JWT_1][SENDGRID_KEY_1]');
   });
 
+  it('a JWT after a SendGrid key is masked whole too (found by Qodo in the review of PR #35)', () => {
+    // A SendGrid key is exactly SG.<22>.<43>, so its secret half no longer runs on through `_` into the JWT header.
+    expect(scrub(`${FAKE.SENDGRID_KEY}_${FAKE.JWT}`).text).toBe('[SENDGRID_KEY_1]_[JWT_1]');
+    expect(scrub(`${FAKE.SENDGRID_KEY}-${FAKE.JWT}`).text).toBe('[SENDGRID_KEY_1]-[JWT_1]');
+    // With no end guard, a letter right after the key stays out of the mask instead of keeping the key visible.
+    expect(scrub(`${FAKE.SENDGRID_KEY}x`).text).toBe('[SENDGRID_KEY_1]x');
+  });
+
   it('a Telegram token after such a key is masked whole: it is matched first (found by the verifier, fixed after)', () => {
     const telegram = FAKE.TELEGRAM_BOT_TOKEN;
     expect(scrub(`${FAKE.OPENAI_KEY}_${telegram}`).text).toBe('[OPENAI_KEY_1][TELEGRAM_BOT_TOKEN_1]');
