@@ -26,12 +26,19 @@ Requires Node.js 22.12 or later.
 git clone https://github.com/Abdul-Jimoh/scrubline.git
 cd scrubline
 npm ci
-npm run check   # typecheck + all tests
+npm run check   # typecheck + all tests; the CLI tests also build dist/
+npm run build   # builds dist/ on its own (the library and dist/cli.js)
 ```
+
+`npx vitest run test/cli.test.ts` runs one test file, and `npx vitest` watches. `--help` on the CLI lists its
+options. The package is an ES module (`import`); `require('scrubline')` fails with `ERR_PACKAGE_PATH_NOT_EXPORTED`.
 
 ## Usage
 
 ### From code
+
+Until the package is on npm, build a clone and install it from its folder: `npm install /path/to/scrubline` in your
+project. `npm install github:Abdul-Jimoh/scrubline` doesn't work yet: `dist/` isn't committed, so it installs no code.
 
 ```ts
 import { scrub, restore } from 'scrubline';
@@ -74,13 +81,18 @@ pbpaste | node dist/cli.js --map ~/.scrubline/map.json | pbcopy
 pbpaste | node dist/cli.js restore --map ~/.scrubline/map.json
 ```
 
+`pbpaste` and `pbcopy` are macOS; use `xclip -o -selection clipboard` and `xclip -selection clipboard` on Linux, or
+`Get-Clipboard` and `Set-Clipboard` in PowerShell. `scrubline` below means `node dist/cli.js` until the package is
+published. The map's folder is created if it is missing (mode 0700). The map holds the originals: keep it out of git
+and out of synced folders.
+
 `scrubline [file] [--map <file>] [--summary]` masks a file or stdin to stdout; every other byte is left as it was,
 also bytes that are not valid UTF-8 (a binary log, a file in another encoding).
 `--map` keeps the originals in a JSON file (mode 0600) and adds to it on each run, so a value keeps its placeholder
 across pastes. Runs that share a map take turns (a `.lock` file next to it holds the running process's id and start time; a lock left
 by a run that was stopped is taken over, and a paused run that lost its lock writes nothing), a symlinked map is written through to its target, and placeholder text you typed yourself is recorded as standing for itself, so no later run gives it a value.
 `--summary` prints a count per kind to stderr. `scrubline restore [file] --map <file>` puts the originals back.
-Errors exit with code 2 and never show input text, map values, arguments or file names; a reader that stops early
+Usage and file errors exit with code 2, an unexpected error with 1, and neither shows input text, map values, arguments or file names; a reader that stops early
 (`| head`) is not an error. From code, the same is `scrub(text, { map })`.
 
 ### Behaviour
@@ -234,6 +246,22 @@ every push to `main` (`.github/workflows/check.yml`), and a pull request cannot 
 | Stream memory stays within three windows plus a chunk on 64 MB with a fixed set of secrets. By hand: 1 GiB in 64 KiB chunks peaked at 120 MB resident with 3 map entries (Node 26, M-series laptop, 85 s) | `test/stream.test.ts`: "keeps memory bounded" |
 
 Every key in the tests is fake and is assembled at runtime, so the repository never holds a complete key-shaped string.
+
+## How this repo is built
+
+Scrubline is also the test bed for a software factory: tickets go to a coding agent, and every change passes local
+checks, a Qodo review and CI before the owner merges it. You don't need any of this to use the library or the CLI.
+[AGENTS.md](AGENTS.md) holds the rules the agent and reviewers follow, and describes each part:
+
+- `factory/agent-runner.sh` takes the oldest open issue labelled `ready-for-agent` that the repository owner wrote,
+  runs Claude Code headless on it, runs `npm run check`, opens a PR, and fixes Qodo's High and Medium findings within
+  fixed retry limits. It never merges. Run it by hand from a clone: `bash factory/agent-runner.sh`.
+  `bash factory/install-schedule.sh` runs it every 15 minutes with launchd (macOS only); `--remove` stops that.
+- It needs the GitHub CLI (`gh`), Claude Code (`claude`) and the Qodo CLI (`qodo`), each signed in as the owner, and
+  the Qodo app on the repository. Nothing is stored in the repo. Set `SCRUBLINE_REPO` to run it on a fork.
+- `skills/verify-masking/` is an Agent Skill that checks a detector change on concrete inputs; AGENTS.md says how to
+  link it for Claude Code.
+- On a fork, require the CI check in branch protection yourself: forks don't inherit that setting.
 
 ## Prior work
 
