@@ -11,7 +11,8 @@
 #      AGENTS.md), gives them to the agent (factory/prompts/fix-review.md), checks again (with the same MAX_ATTEMPTS
 #      retries) and pushes, up to MAX_REVIEW_ROUNDS times, stopping early if a finding survives a fix; Low findings
 #      are listed for the human when it hands over;
-#   6. stops with label `agent-needs-help` and a comment on the issue whenever a limit is hit or something fails.
+#   6. stops with label `agent-needs-help` and a comment on the issue whenever a limit is hit or something fails,
+#      except a Claude usage limit: then it puts the ticket back in the queue and pauses (USAGE_LIMIT_PAUSE).
 # It never merges: the human does. Text the agent wrote is scrubbed with Scrubline before it is posted.
 # One installation per repository: the lock is local, so two machines running this could claim the same ticket.
 set -uo pipefail
@@ -24,6 +25,13 @@ MAX_ATTEMPTS=${MAX_ATTEMPTS:-3}          # implement + check attempts
 MAX_REVIEW_ROUNDS=${MAX_REVIEW_ROUNDS:-2} # fix rounds after Qodo findings
 AGENT_TIMEOUT=${AGENT_TIMEOUT:-2400}     # seconds per agent session
 REVIEW_TIMEOUT=${REVIEW_TIMEOUT:-1500}   # seconds to wait for a Qodo review of a commit
+USAGE_LIMIT_PAUSE=${USAGE_LIMIT_PAUSE:-3600} # seconds to wait after a Claude usage limit before taking a ticket
+MAX_USAGE_REQUEUES=${MAX_USAGE_REQUEUES:-3}  # usage-limit stops in a row on one ticket before it waits for a human
+# Checked before anything is claimed: a bad value would otherwise fail inside `requeue`, with the ticket still claimed
+# (found by Qodo in the review of PR #34).
+for setting in USAGE_LIMIT_PAUSE MAX_USAGE_REQUEUES; do
+  case ${!setting} in '' | *[!0-9]*) echo "agent-runner: $setting must be a whole number" >&2; exit 2 ;; esac
+done
 PROMPTS="$(cd "$(dirname "$0")" && pwd)/prompts"
 
 # launchd starts with a bare PATH.
@@ -43,6 +51,13 @@ fi
 echo $$ >"$LOCK/pid"
 trap 'rm -rf "$LOCK"' EXIT
 
+# After a Claude usage limit, no ticket is taken until the pause ends: a run before then would hit the same limit.
+PAUSE="$WORK/paused-until"
+if [ -s "$PAUSE" ]; then
+  until_s=$(cat "$PAUSE")
+  case $until_s in '' | *[!0-9]*) rm -f "$PAUSE" ;; *) [ "$(date +%s)" -lt "$until_s" ] && exit 0 ;; esac
+fi
+
 # A ticket already claimed (working, or stopped for help) blocks the queue until a human clears it.
 claimed=$(gh issue list -R "$REPO" --state open --label agent-working --json number --jq 'length') || exit 0
 [ "$claimed" = 0 ] || exit 0
@@ -52,6 +67,7 @@ ISSUE=$(gh issue list -R "$REPO" --state open --label ready-for-agent --author "
 
 RUN_ID="$(date -u +%Y%m%dT%H%M%SZ)-issue-$ISSUE"
 RUN_DIR="$WORK/runs/$RUN_ID"
+REQUEUES="$WORK/usage-requeues-$ISSUE"   # how many runs in a row ended on a usage limit for this ticket
 BRANCH="agent/issue-$ISSUE"
 WT="$WORK/worktrees/issue-$ISSUE"
 PR_URL=""
@@ -77,6 +93,7 @@ comment() { gh issue comment "$ISSUE" -R "$REPO" --body "$1" >/dev/null || log "
 needs_help() {
   trap - INT TERM
   log "STOP: $1"
+  rm -f "$REQUEUES"
   local detail="" where
   [ -s "$RUN_DIR/blocker.md" ] && detail=$'\n\n**What the agent wrote:**\n\n'"$(head -c 3000 "$RUN_DIR/blocker.md" | scrubbed)"
   # In a review round, what the agent did with each finding (fixed, or disputed with evidence; AGENTS.md quality gate).
@@ -88,9 +105,55 @@ needs_help() {
 
 Run \`$RUN_ID\`. $where Remove \`agent-needs-help\` and \`agent-working\` to release the queue; add \`ready-for-agent\` again to retry from scratch."
   gh issue edit "$ISSUE" -R "$REPO" --add-label agent-needs-help >/dev/null || log "could not label #$ISSUE"
+  # The claim already removed `ready-for-agent`, but an interruption just after `requeue` put it back cannot be told
+  # apart from one just before, so it is removed again: a ticket waiting for help is never taken by the next run
+  # (found by Qodo in the review of PR #34).
+  gh issue edit "$ISSUE" -R "$REPO" --remove-label ready-for-agent >/dev/null 2>&1 || true
   exit 1
 }
 trap 'needs_help "the run was interrupted"' INT TERM
+
+# True when agent result $1 (and its stderr, $1.err) says the session hit a Claude usage or rate limit. A limit is not
+# the ticket's fault and passes on its own, so it should not wait for a human. Anything not recognised here still
+# stops for help, as before.
+# Stderr is read only when there is no result JSON: an error the session did report is judged by that report alone
+# (found by Qodo in the review of PR #34: any failure that mentioned a rate limit on stderr was requeued).
+usage_limited() {
+  if jq -e 'type == "object"' "$1" >/dev/null 2>&1; then
+    jq -e '.is_error == true and ((.api_error_status // 0) == 429
+      or ((.result // "") | test("usage limit|hit your limit|rate limit"; "i")))' "$1" >/dev/null 2>&1
+  else
+    grep -qiE 'usage limit|hit your limit|rate limit' "$1.err" 2>/dev/null
+  fi
+}
+
+# Puts the ticket back in the queue after a usage limit and pauses the runner for USAGE_LIMIT_PAUSE seconds. A retry
+# starts from main (see `push`), so the work of this run is redone, not continued.
+# After MAX_USAGE_REQUEUES in a row it stops for help instead, so a failure mistaken for a limit is not retried forever.
+# Each step that could fail is checked, and a failure stops for help with no pause left behind (found by Qodo in the
+# review of PR #34). An interruption before the ticket is back in the queue also stops for help, with no pause left
+# behind, so the ticket is never left holding `agent-working` with no word (found by Qodo in the re-review of PR #34).
+requeue() {
+  trap 'rm -f "$PAUSE"; needs_help "the run was interrupted while putting the ticket back in the queue"' INT TERM
+  local until_s=$(($(date +%s) + USAGE_LIMIT_PAUSE)) where n
+  n=$(($(cat "$REQUEUES" 2>/dev/null || echo 0) + 1))
+  [ "$n" -gt "$MAX_USAGE_REQUEUES" ] &&
+    needs_help "the agent hit a Claude usage limit on $MAX_USAGE_REQUEUES runs in a row; check that it is a limit"
+  echo "$n" >"$REQUEUES" || needs_help "the agent hit a Claude usage limit, and the retry count could not be written"
+  echo "$until_s" >"$PAUSE" || needs_help "the agent hit a Claude usage limit, and the pause could not be written"
+  if [ "$PUSHED" = yes ]; then where=" The branch and PR stay as they are until the retry replaces them${PR_URL:+ ($PR_URL)}."
+  else where=" Nothing was pushed."; fi
+  # The explanation is posted, and checked, before the ticket goes back in the queue, so a requeued ticket always says
+  # why (found by Qodo in the review of PR #34).
+  if ! gh issue comment "$ISSUE" -R "$REPO" --body "The scheduled agent hit a Claude usage limit (run \`$RUN_ID\`) and is putting this ticket back in the queue. It starts over in about $((USAGE_LIMIT_PAUSE / 60)) minutes.$where" >/dev/null ||
+    ! gh issue edit "$ISSUE" -R "$REPO" --remove-label agent-working --add-label ready-for-agent >/dev/null; then
+    rm -f "$PAUSE"
+    needs_help "the agent hit a Claude usage limit, and the ticket could not be put back in the queue"
+  fi
+  trap - INT TERM
+  log "PAUSE: Claude usage limit ($n of $MAX_USAGE_REQUEUES); back in the queue, next run after $(date -u -r "$until_s" +%FT%TZ 2>/dev/null || echo "$USAGE_LIMIT_PAUSE s")"
+  exit 0
+}
 
 # Fills {{NAME}} in a prompt template from the shell variables of the same name; fails on a missing or empty template.
 render() {
@@ -143,8 +206,12 @@ agent() {
   [ -s "$out" ] && summary=$(jq -r '"\(.num_turns) turns, \((.duration_ms // 0) / 1000 | floor) s"' "$out" 2>/dev/null)
   # 142 is SIGALRM: the session ran past AGENT_TIMEOUT.
   log "agent exit $rc (${summary:-no result}$([ "$rc" = 142 ] && echo ", timed out after $AGENT_TIMEOUT s"))"
-  # A session that timed out or failed may have left half-done work that still passes the checks: stop instead.
+  # A usage limit is waited out; any other failure may have left half-done work that still passes the checks: stop.
+  # Claude Code can report an error, a rate limit included, with exit 0, so the result is read whatever the exit code
+  # (found by Qodo in the review of PR #34).
+  [ "$rc" != 142 ] && usage_limited "$out" && requeue
   [ "$rc" = 0 ] || needs_help "the agent session ended with exit $rc$([ "$rc" = 142 ] && echo " (timed out)")"
+  if jq -e '.is_error == true' "$out" >/dev/null 2>&1; then needs_help "the agent session reported an error"; fi
 }
 
 # Commits what the agent staged, and only that, through the repository's commit hooks, with the agent's
@@ -329,4 +396,5 @@ $low_list" >/dev/null || needs_help "$PR_URL is ready, but the hand-over comment
 # If the label stayed, every later run would see a claimed ticket and wait: say so instead of finishing quietly.
 gh issue edit "$ISSUE" -R "$REPO" --remove-label agent-working >/dev/null ||
   needs_help "$PR_URL is ready, but the agent-working label could not be removed"
+rm -f "$REQUEUES"
 log "done: $PR_URL"
