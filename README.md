@@ -262,8 +262,15 @@ checks, a Qodo review and CI before the owner merges it. You don't need any of t
   runs Claude Code headless on it, runs `npm run check`, opens a PR, and fixes Qodo's High and Medium findings within
   fixed retry limits. It never merges. Run it by hand from a clone: `bash factory/agent-runner.sh`.
   `bash factory/install-schedule.sh` runs it every 15 minutes with launchd (macOS only); `--remove` stops that.
-- It needs the GitHub CLI (`gh`), Claude Code (`claude`) and the Qodo CLI (`qodo`), each signed in as the owner, and
-  the Qodo app on the repository. Nothing is stored in the repo. Set `SCRUBLINE_REPO` to run it on a fork.
+- It needs `jq`, the GitHub CLI (`gh auth login`), Claude Code (`claude`) and the Qodo CLI (`qodo login`; install it
+  from [Qodo's docs](https://docs.qodo.ai)), each signed in as the repository owner, and the Qodo app on the
+  repository. Nothing is stored in the repo. Create its three labels once:
+  `for l in ready-for-agent agent-working agent-needs-help; do gh label create "$l"; done`.
+- On a fork, set `SCRUBLINE_REPO=you/scrubline`: the runner then takes only issues written by the fork's owner.
+- Try it without any account: `bash factory/tests/usage-limit.sh` runs the runner end to end against stubbed `gh`,
+  `claude` and `npm` (it needs `git`, `jq` and `perl`).
+- After a Claude usage limit the runner takes no ticket until the time in `~/.scrubline-factory/paused-until` (Unix
+  seconds); delete that file to resume sooner. Run logs are in `~/.scrubline-factory/runs/`.
 - `skills/verify-masking/` is an Agent Skill that checks a detector change on concrete inputs; AGENTS.md says how to
   link it for Claude Code.
 - On a fork, require the CI check in branch protection yourself: forks don't inherit that setting.
