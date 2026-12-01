@@ -63,6 +63,14 @@ describe('token boundaries', () => {
     expect(scrub(`bot ${token} end`).text).toBe('bot [TELEGRAM_BOT_TOKEN_1] end');
   });
 
+  it('masks a SendGrid key whose secret half starts with sk- (found by the property test in CI on PR #29)', () => {
+    // Node 22 job of run 45789626989, seed -1443805421: the OpenAI-style match took `sk-…` and left `SG.<id>.` visible.
+    for (const prefix of ['s' + 'k-', 's' + 'k-proj-', 's' + 'k-ant-']) {
+      const key = j('SG.', 'A'.repeat(22), '.', prefix, 'A'.repeat(43 - prefix.length));
+      expect(scrub(`key ${key} end`).text).toBe('key [SENDGRID_KEY_1] end');
+    }
+  });
+
   it('masks fixed-length keys followed by an underscore or a hyphen (found by the test generator after the JWT fix)', () => {
     expect(scrub(`${FAKE.GOOGLE_API_KEY}_prod`).text).toBe('[GOOGLE_API_KEY_1]_prod');
     expect(scrub(`${FAKE.TELEGRAM_BOT_TOKEN}-bot`).text).toBe('[TELEGRAM_BOT_TOKEN_1]-bot');
@@ -638,10 +646,18 @@ describe('a drive letter in a file:// URL (issue #30)', () => {
 });
 
 describe('known limit: keys joined by a character of their own alphabet', () => {
-  it('a key that may hold _ runs on through it into the next key, leaving that key\'s tail visible (found by the test generator)', () => {
-    const sendgrid = FAKE.SENDGRID_KEY;
-    // `_SG` joins the Anthropic key; `.<id>.<secret>` stays visible.
-    expect(scrub(`${FAKE.ANTHROPIC_KEY}_${sendgrid}`).text).toBe(`[ANTHROPIC_KEY_1]${sendgrid.slice(2)}`);
+  it('a SendGrid key after such a key is masked whole: it is matched first (was a known limit; fixed with the sk- case, PR #35)', () => {
+    // Before, `_SG` joined the Anthropic key and `.<id>.<secret>` stayed visible. The `_` is still inside the first mask.
+    expect(scrub(`${FAKE.ANTHROPIC_KEY}_${FAKE.SENDGRID_KEY}`).text).toBe('[ANTHROPIC_KEY_1][SENDGRID_KEY_1]');
+    expect(scrub(`${FAKE.JWT}_${FAKE.SENDGRID_KEY}`).text).toBe('[JWT_1][SENDGRID_KEY_1]');
+  });
+
+  it('a JWT after a SendGrid key is masked whole too (found by Qodo in the review of PR #35)', () => {
+    // A SendGrid key is exactly SG.<22>.<43>, so its secret half no longer runs on through `_` into the JWT header.
+    expect(scrub(`${FAKE.SENDGRID_KEY}_${FAKE.JWT}`).text).toBe('[SENDGRID_KEY_1]_[JWT_1]');
+    expect(scrub(`${FAKE.SENDGRID_KEY}-${FAKE.JWT}`).text).toBe('[SENDGRID_KEY_1]-[JWT_1]');
+    // With no end guard, a letter right after the key stays out of the mask instead of keeping the key visible.
+    expect(scrub(`${FAKE.SENDGRID_KEY}x`).text).toBe('[SENDGRID_KEY_1]x');
   });
 
   it('a Telegram token after such a key is masked whole: it is matched first (found by the verifier, fixed after)', () => {
@@ -656,10 +672,6 @@ describe('known limit: keys joined by a character of their own alphabet', () => 
     expect(scrub(j('xox', 'b-1234-s', 'k-', 'A'.repeat(20))).text).toBe(j('xox', 'b-1234-[OPENAI_KEY_1]'));
     // Long enough for its own format, the start is masked too.
     expect(scrub(j('xox', 'b-123456789-s', 'k-', 'A'.repeat(20))).text).toBe('[SLACK_TOKEN_1][OPENAI_KEY_1]');
-  });
-
-  it('a JWT runs on the same way into a SendGrid key', () => {
-    expect(scrub(`${FAKE.JWT}_${FAKE.SENDGRID_KEY}`).text).toBe(`[JWT_1]${FAKE.SENDGRID_KEY.slice(2)}`);
   });
 });
 

@@ -698,6 +698,13 @@ export const DETECTORS: readonly Detector[] = [
     'TELEGRAM_BOT_TOKEN',
     new RegExp(`(?<![${ALNUM}]${ENDS_ESCAPE}(?<!/bot))[0-9]{8,10}:[${B64URL}]{35}${end(ALNUM)}`, 'g'),
   ),
+  // Before JWT and the `sk-` formats for the same reason: a SendGrid key's secret half can start with `sk-`, which an
+  // OpenAI-style match took, leaving `SG.<id>.` visible (found by the property test in CI on PR #29). Its `SG.` and
+  // two dot-separated parts make it the more specific format.
+  // Exactly `SG.` + 22 + `.` + 43, its published length: with no open-ended run, the secret half stops where the key
+  // does and cannot swallow a JWT or key glued on by `_` or `-` (found by Qodo in the review of PR #35). No end guard:
+  // a letter right after the key leaves that letter visible rather than the whole key.
+  regexDetector('SENDGRID_KEY', new RegExp(`${start(ALNUM)}SG\\.[${B64URL}]{22}\\.[${B64URL}]{43}`, 'g')),
   { kind: 'JWT', find: findJwts },
   token('ANTHROPIC_KEY', `sk-ant-[${B64URL}]{16,}`, ALNUM, B64URL),
   token('OPENAI_KEY', `sk-(?:proj-|svcacct-|admin-)?[${B64URL}]{20,}`, ALNUM, B64URL),
@@ -712,7 +719,6 @@ export const DETECTORS: readonly Detector[] = [
   token('STRIPE_KEY', `(?:(?:sk|rk)_(?:live|test)_[${ALNUM}]{16,}|whsec_[${ALNUM}]{20,})`),
   token('NPM_TOKEN', `npm_[${ALNUM}]{30,}`),
   token('HUGGINGFACE_TOKEN', `hf_[${ALNUM}]{30,}`),
-  token('SENDGRID_KEY', `SG\\.[${B64URL}]{16,}\\.[${B64URL}]{16,}`, ALNUM, B64URL),
   token('DIGITALOCEAN_TOKEN', 'do[opr]_v1_[0-9a-f]{64}'),
   // After the key formats, so a key used as a URL password keeps its own type; before EMAIL, so `user:pw@host.com`
   // is not read as the address `pw@host.com`.
