@@ -126,6 +126,24 @@ review still found three leaks in spellings the generator never produced: `C:\uS
 and a name written as `\u006aane`. On PR #13 the verification agent found the same kind of leak in URL passwords
 (`\u00e9` and PHP's `\/`). A property test only finds leaks in the shapes its generator produces.
 
+### 7. Each step of the runner's recovery gets a test where that step fails
+
+**Applies to:** `factory/agent-runner.sh` and `factory/tests/`: any new or changed step that changes state outside
+the run itself (a label or comment on the issue, a file under `$SCRUBLINE_WORK` such as the pause or a retry count, a
+setting read from the environment), above all in the paths that run after something already failed.
+
+**Do:** for each such step, add a case to `factory/tests/` where that step fails (the stub returns an error), where
+the run is stopped while it runs (`kill -TERM` from the stub), and, for a setting, where its value is invalid. Each
+case checks that the ticket ends in one known state: back in the queue with `ready-for-agent`, or stopped with
+`agent-needs-help` and a comment, and that no pause or count file is left that would block the next run.
+
+**Why:** on PR #34 (the usage-limit pause) the tests covered the paths the change added, and Qodo's review still found
+six bugs where one of those steps failed or was interrupted: a stopped requeue left a ticket claimed, an interrupted
+one resumed without help, a failed pause write allowed an early retry, an invalid delay left a ticket claimed, a
+failed requeue delayed recovery, and some failed tickets retried forever. The current `factory/tests/usage-limit.sh`,
+run against the runner at each commit of that PR, fails 11, 5, 2 and 1 of its cases on the four commits before the
+last, and passes on the last: tests of this kind catch those bugs.
+
 ## Quality gate
 
 A task is done only when this gate is met. It applies to Qodo's local review of uncommitted code (`qodo review`) and
